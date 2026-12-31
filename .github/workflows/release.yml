@@ -1,0 +1,65 @@
+name: Release
+# Builds the installer from this source, runs the tests, and publishes a pre-release.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag, such as v0.11.0-beta
+        required: true
+permissions:
+  contents: read
+env:
+  GGML_NATIVE: 'OFF'
+  GGML_AVX512: 'OFF'
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Install libclang and Ninja
+        shell: pwsh
+        run: |
+          pip install libclang ninja
+          $llvm = python -c "import clang, os; print(os.path.join(os.path.dirname(clang.__file__), 'native'))"
+          "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
+          "CMAKE_GENERATOR=Ninja" >> $env:GITHUB_ENV
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
+      - run: npm ci
+      - run: npm test
+      - run: npx tauri build --bundles nsis
+      - uses: actions/upload-artifact@v6
+        with:
+          name: OpenClueless-setup
+          path: src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+  publish:
+    needs: installer
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: OpenClueless-setup
+          path: out
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          mv out/*-setup.exe OpenClueless-setup.exe
+          sha256sum OpenClueless-setup.exe | tee OpenClueless-setup.exe.sha256
+          gh release create "$TAG" OpenClueless-setup.exe OpenClueless-setup.exe.sha256 \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "OpenClueless $TAG" \
+            --notes "Versão de teste para Windows 10/11 x64. O instalador não está assinado: o Windows mostra um aviso. Lê o README antes de instalar."
